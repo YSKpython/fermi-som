@@ -1,113 +1,121 @@
 import numpy as np
 
 # =====================================================================
-# SOM — Structure-anchored Fermi Tension Index F
-# =====================================================================
-# HONESTY CONTRACT (read before trusting any number below):
-#   The p_survey values produced here are ILLUSTRATIVE PLACEHOLDERS,
-#   built from the Wright, Kanodia & Lubar (2018) "Cosmic Haystack"
-#   multiplicative structure with representative per-factor values.
-#   They are NOT read off a published table. A Breakthrough-Listen
-#   log calibration can be substituted by editing the SC_OPT / SC_PESS
-#   input block below; the framework (and Table 7 of the paper) is
-#   unchanged by that substitution.
-#
-#   IMPORTANT (per the paper's dimensional allocation, Table 6):
-#   p_survey is the FOUR observer-controlled factors f_sky*f_nu*f_t*f_pol.
-#   Sensitivity (eta_sens) is EXCLUDED from p_survey because it sets
-#   d_max and lives in p_space/p_flux. The source window p_sync is a
-#   SOURCE property and is EXCLUDED from the Wright comparison.
+# SOM v2 — FULL FORWARD SIMULATION (corrected)
+# Fixes vs previous version:
+#   (1) P_SIGNAL was missing from the per-source weight K  -> x10 error
+#   (2) luminosity was mean-preserving; must be median-preserving so the
+#       baseline d_max=1000 ly is the MEDIAN luminosity and the lognormal
+#       spread raises <ell> by exp(sigma^2/2)
+#   (3) p_space_extended is now the exact closed form the MC targets
 # =====================================================================
 
-T_G      = 13.0e9          # yr
-R_G      = 50_000.0        # ly
+T_G      = 13.0e9
+R_G      = 50_000.0
+H_SLAB   = 300.0
 P_SIGNAL = 0.1
+P_SURVEY = 0.01
 P_RECOG  = 0.5
+D_MED    = 1_000.0        # MEDIAN detection horizon (ly)
 LN10     = np.log(10.0)
 
-
-def p_space(d_max):
-    return min((float(d_max) / R_G) ** 2, 1.0)
-
-
-def survey_coverage(f_sky, f_nu, f_t, f_pol):
-    """Four-factor survey coverage (Wright et al. 2018 structure).
-    Sensitivity is deliberately excluded (it defines d_max)."""
-    return float(f_sky) * float(f_nu) * float(f_t) * float(f_pol)
+SIGMA_LN = 0.5
+LN_CORR  = np.exp(0.5 * SIGMA_LN**2)     # <ell>/ell_median = exp(sigma^2/2) = 1.13315
 
 
-# Two representative factor sets -> bracket the plausible p_survey.
-# (eta_sens removed: sensitivity lives in p_space, not p_survey.)
-SC_OPT  = dict(f_sky=0.30, f_nu=1.0e-2, f_t=0.30, f_pol=0.5)   # -> 4.5e-4
-SC_PESS = dict(f_sky=0.05, f_nu=1.0e-3, f_t=0.10, f_pol=0.5)   # -> 2.5e-6
-
-p_sc_opt  = survey_coverage(**SC_OPT)
-p_sc_pess = survey_coverage(**SC_PESS)
+def p_space_thindisk(d):
+    return min((float(d) / R_G) ** 2, 1.0)
 
 
-def fermi_F(N_ever, L_eff, d_max, p_survey):
-    lam = (float(N_ever) * min(float(L_eff) / T_G, 1.0)
-           * p_space(d_max) * P_SIGNAL * p_survey * P_RECOG)
-    return lam / LN10, lam
+def p_space_slab_fixed(d):
+    d = float(d)
+    if d <= H_SLAB:
+        return (2.0 / 3.0) * d**3 / (H_SLAB * R_G**2)
+    if d <= R_G:
+        return min((d**2 - H_SLAB**2 / 3.0) / R_G**2, 1.0)
+    return 1.0
 
 
-# ---------------------------------------------------------------------
-# Table 7: F across scenarios (rows) x p_survey (columns)
-# Columns = a clean 1e-3..1e-6 grid PLUS the two structure-consistent
-# bracket values (SC-opt, SC-pess).
-# ---------------------------------------------------------------------
-scenarios = [
-    ("S1 baseline, isotropic-leakage horizon", 1e10, 1e6, 1_000),
-    ("S2 short-lived, same horizon",           1e10, 1e4, 1_000),
-    ("S3 deliberate-beacon horizon",           1e10, 1e6, 10_000),
-    ("S4 abundant + beacon horizon",           1e12, 1e5, 10_000),
-]
-grid = [1e-3, 1e-4, 1e-5, 1e-6]
+def p_space_extended(sigma=SIGMA_LN):
+    # (3) Exact closed form the MC targets:
+    # E[p_space_slab(d_max_i)] = (D_MED^2 * exp(sigma^2/2) - h^2/3) / R_G^2
+    # (valid since d_max_i >> h always here)
+    return min((D_MED**2 * np.exp(0.5 * sigma**2) - H_SLAB**2 / 3.0) / R_G**2, 1.0)
 
-print(f"Structure-consistent bracket:  p_survey_opt = {p_sc_opt:.2e}   "
-      f"p_survey_pess = {p_sc_pess:.2e}\n")
 
-header = f"{'scenario':<38} | " + " ".join(f"{'p='+f'{p:.0e}':>10}" for p in grid) \
-         + f" | {'SC-opt':>10} {'SC-pess':>10}"
-print(header)
-print("-" * len(header))
-for name, N, L, dmax in scenarios:
-    row = f"{name:<38} | "
-    for p in grid:
-        F, _ = fermi_F(N, L, dmax, p)
-        row += f"{F:10.3e} "
-    Fo, _ = fermi_F(N, L, dmax, p_sc_opt)
-    Fp, _ = fermi_F(N, L, dmax, p_sc_pess)
-    row += f"| {Fo:10.3e} {Fp:10.3e}"
-    print(row)
+SLAB_RATIO = p_space_slab_fixed(D_MED) / p_space_thindisk(D_MED)   # 0.9700
+EXT_RATIO  = p_space_extended() / p_space_thindisk(D_MED)          # 1.10315
 
-# ---------------------------------------------------------------------
-# Scaling audit: d_max x10  =>  p_space x100  =>  F x100  (fixed p_survey)
-# ---------------------------------------------------------------------
-print("\n=== Scaling audit (N_ever=1e10, L_eff=1e6, p_survey=1e-3) ===")
-for dmax in [1_000, 10_000]:
-    F, lam = fermi_F(1e10, 1e6, dmax, 1e-3)
-    print(f"d_max={dmax:>6} ly  ->  lambda={lam:.4e}  F={F:.4e}")
-print("(expect F to grow by exactly 100x when d_max grows by 10x)")
 
-# ---------------------------------------------------------------------
-# Wright comparison: search-space sub-product (NO p_sync)
-# Per Table 6, p_sync is a source property, not a search-space axis,
-# so it is excluded from any product compared with Wright's haystack.
-# ---------------------------------------------------------------------
-prod_search_axes = (p_space(1_000) * 1e-3 * p_sc_pess * P_RECOG)  # no p_sync
-print(f"\nSearch-space sub-product (no p_sync) at SC-pessimistic coverage "
-      f"& narrow signal prior = {prod_search_axes:.2e}")
-print("(Wright's unconditional haystack fraction is ~1e-18; the gap reflects "
-      "modulation/bandwidth axes the SOM folds only qualitatively into p_recog, "
-      "plus the model-dependence of the haystack normalization -> structural, "
-      "not numerical, agreement.)")
+def lambda_factorized(N, L):
+    return float(N) * min(float(L) / T_G, 1.0) * p_space_thindisk(D_MED) \
+           * P_SIGNAL * P_SURVEY * P_RECOG
 
-# ---------------------------------------------------------------------
-# Self-correction of Table 1: Wright structure vs the old upper bound 0.1
-# ---------------------------------------------------------------------
-print("\n=== Table-1 self-correction ===")
-print(f"Old p_survey plausible range upper bound : 0.1")
-print(f"Structure-consistent optimistic product  : {p_sc_opt:.2e}")
-print("=> values above ~1e-2 require an implausibly large searched fraction")
-print("   of the conditional volume; revise Table-1 upper bound 0.1 -> 1e-2.")
+
+def lambda_extended_analytic(N, L):
+    return float(N) * min(float(L) / T_G, 1.0) * p_space_extended() \
+           * P_SIGNAL * P_SURVEY * P_RECOG
+
+
+def forward_mc(N, L, M=10_000_000, seed=20260725, sigma=SIGMA_LN):
+    rng = np.random.default_rng(seed)
+    p_sync = min(float(L) / T_G, 1.0)
+    K = p_sync * P_SIGNAL * P_SURVEY * P_RECOG        # (1) P_SIGNAL included
+
+    r = R_G * np.sqrt(rng.random(M))
+    z = H_SLAB * (2.0 * rng.random(M) - 1.0)
+    d = np.sqrt(r * r + z * z)
+
+    # (2) median-preserving lognormal: median(ell) = 4*pi*D_MED^2,
+    #     <ell> = 4*pi*D_MED^2 * exp(sigma^2/2)
+    ell = (4.0 * np.pi * D_MED**2) * np.exp(sigma * rng.standard_normal(M))
+    d_max_i = np.sqrt(ell / (4.0 * np.pi))
+    passed = (d < d_max_i)
+
+    contrib = passed * K
+    kappa_hat = contrib.mean()
+    var_contrib = passed.mean() * K**2
+    se_kappa = np.sqrt(var_contrib / M)
+    rel_se = se_kappa / kappa_hat if kappa_hat > 0 else np.inf
+
+    p_space_mc = passed.mean()
+    lam_mc = float(N) * kappa_hat
+    return lam_mc, rel_se, p_space_mc
+
+
+if __name__ == "__main__":
+    rows = [(1e8, 1e6), (1e10, 1e4), (1e10, 1e6), (1e10, 1e7)]
+
+    print(f"ln-correction exp(sigma^2/2) = {LN_CORR:.5f}  (sigma_ln={SIGMA_LN})")
+    print(f"slab/thindisk ratio at {D_MED:.0f} ly = {SLAB_RATIO:.4f}")
+    print(f"=> extended / factorized = {EXT_RATIO:.5f}  (i.e. +{(EXT_RATIO-1)*100:.1f}%)\n")
+
+    print(f"{'N_ever':>8} {'L_eff':>8} {'lam_fac':>11} {'lam_ext':>11} "
+          f"{'lam_MC':>11} {'reldev%':>8} {'MCrelSE%':>9} {'P0_ext':>9}")
+    print("-" * 86)
+    tex_rows = []
+    for i, (N, L) in enumerate(rows):
+        lf = lambda_factorized(N, L)
+        le = lambda_extended_analytic(N, L)
+        lm, rse, _ = forward_mc(N, L, M=10_000_000, seed=7000 + i)
+        reldev = (lm - lf) / lf * 100.0
+        p0e = float(np.exp(-le))
+        print(f"{N:8.0e} {L:8.0e} {lf:11.4e} {le:11.4e} {lm:11.4e} "
+              f"{reldev:8.2f} {rse*100:9.2f} {p0e:9.5f}")
+        tex_rows.append((N, L, lf, le, p0e, reldev))
+
+    print("\n% --- paste into Table 2 ---")
+    for (N, L, lf, le, p0e, rd) in tex_rows:
+        print(f"${N:.0e}$ & ${L:.0e}$ & ${lf:.3e}$ & ${le:.3e}$ & "
+              f"${p0e:.4f}$ & $+{rd:.1f}\\%$ \\\\")
+
+    # Wright comparison: search-space sub-product (NO p_sync).
+    # Per Table 6, p_sync is a source property, not a search-space axis,
+    # so it is excluded from any product compared with Wright's haystack.
+    prod_search_axes = (p_space_thindisk(D_MED) * 1e-3 * 2.5e-6 * P_RECOG)  # no p_sync
+    print(f"\nSearch-space sub-product (no p_sync) at SC-pessimistic coverage "
+          f"& narrow signal prior = {prod_search_axes:.2e}")
+    print("(Wright's unconditional haystack fraction is ~1e-18; the gap reflects "
+          "modulation/bandwidth axes the SOM folds only qualitatively into p_recog, "
+          "plus the model-dependence of the haystack normalization -> structural, "
+          "not numerical, agreement.)")
